@@ -4,6 +4,7 @@ from music_assistant_models.enums import ProviderTier
 
 from music_assistant.mass import MusicAssistant
 from radiko import (
+    _parse_auth_key,
     _parse_now_programs,
     _parse_playlist_create_url,
     _parse_station_list,
@@ -41,6 +42,12 @@ NOW_PROGRAMS = """<?xml version="1.0" encoding="UTF-8"?>
 async def test_provider_loads(mass: MusicAssistant) -> None:
     """The server loads the provider from this repository as a community provider."""
     assert mass.get_provider_manifest(DOMAIN).tier == ProviderTier.COMMUNITY
+
+
+def test_parse_auth_key() -> None:
+    """The authorization key is read from the web player script."""
+    script = "player = new RadikoJSPlayer($audio[0], 'pc_html5', '0123456789abcdef0123456789abcdef01234567', {});"
+    assert _parse_auth_key(script) == b"0123456789abcdef0123456789abcdef01234567"
 
 
 def test_parse_station_list() -> None:
