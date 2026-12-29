@@ -260,31 +260,34 @@ class RadikoProvider(MusicProvider):
                 and time.monotonic() - self._token_time < TOKEN_TTL
             ):
                 return self._token, self._area
-            async with self._throttler:
-                async with self.mass.http_session.get(
-                    AUTH1_URL, headers=BASE_HEADERS, timeout=aiohttp.ClientTimeout(total=15)
-                ) as response:
-                    if response.status != 200:
-                        raise ProviderUnavailableError(
-                            f"radiko authorization failed ({response.status})"
-                        )
-                    token = response.headers.get("x-radiko-authtoken", "")
-                    offset = int(response.headers.get("x-radiko-keyoffset", "0"))
-                    length = int(response.headers.get("x-radiko-keylength", "0"))
-                partial_key = base64.b64encode(AUTH_KEY[offset : offset + length]).decode()
-                headers = {
-                    **BASE_HEADERS,
-                    "X-Radiko-AuthToken": token,
-                    "X-Radiko-PartialKey": partial_key,
-                }
-                async with self.mass.http_session.get(
-                    AUTH2_URL, headers=headers, timeout=aiohttp.ClientTimeout(total=15)
-                ) as response:
-                    if response.status != 200:
-                        raise ProviderUnavailableError(
-                            f"radiko authorization failed ({response.status})"
-                        )
-                    area = (await response.text()).split(",")[0].strip()
+            try:
+                async with self._throttler:
+                    async with self.mass.http_session.get(
+                        AUTH1_URL, headers=BASE_HEADERS, timeout=aiohttp.ClientTimeout(total=15)
+                    ) as response:
+                        if response.status != 200:
+                            raise ProviderUnavailableError(
+                                f"radiko authorization failed ({response.status})"
+                            )
+                        token = response.headers.get("x-radiko-authtoken", "")
+                        offset = int(response.headers.get("x-radiko-keyoffset", "0"))
+                        length = int(response.headers.get("x-radiko-keylength", "0"))
+                    partial_key = base64.b64encode(AUTH_KEY[offset : offset + length]).decode()
+                    headers = {
+                        **BASE_HEADERS,
+                        "X-Radiko-AuthToken": token,
+                        "X-Radiko-PartialKey": partial_key,
+                    }
+                    async with self.mass.http_session.get(
+                        AUTH2_URL, headers=headers, timeout=aiohttp.ClientTimeout(total=15)
+                    ) as response:
+                        if response.status != 200:
+                            raise ProviderUnavailableError(
+                                f"radiko authorization failed ({response.status})"
+                            )
+                        area = (await response.text()).split(",")[0].strip()
+            except (aiohttp.ClientError, TimeoutError) as err:
+                raise ProviderUnavailableError(f"radiko authorization failed: {err}") from err
             self._token, self._area = token, area
             self._token_time = time.monotonic()
             self.logger.debug("Authorized with radiko for area %s", area)
