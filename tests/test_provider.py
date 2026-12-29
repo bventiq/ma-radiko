@@ -53,6 +53,7 @@ def test_parse_station_list() -> None:
 def test_parse_now_programs() -> None:
     """The now-program parser returns the program on air, not the next one."""
     programs = _parse_now_programs(NOW_PROGRAMS)
+    assert programs["FMJ"]["station"] == "J-WAVE"
     assert programs["FMJ"]["title"] == "MIDDAY LOUNGE"
     assert programs["FMJ"]["pfm"] == "市川紗椰"
     assert "<br" not in programs["FMJ"]["desc"]
