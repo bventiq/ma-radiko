@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import html
 import re
 import secrets
 import time
@@ -22,6 +23,7 @@ from collections.abc import AsyncGenerator, Sequence
 from typing import TYPE_CHECKING
 from xml.etree import ElementTree as ET
 
+import aiohttp
 from music_assistant_models.enums import (
     ContentType,
     ImageType,
@@ -66,10 +68,7 @@ AUTH1_URL = "https://radiko.jp/v2/api/auth1"
 AUTH2_URL = "https://radiko.jp/v2/api/auth2"
 STATION_LIST_URL = "https://radiko.jp/v3/station/list/{area}.xml"
 PROGRAM_NOW_URL = "https://radiko.jp/v3/program/now/{area}.xml"
-PLAYLIST_URL = (
-    "https://si-c-radiko.smartstream.ne.jp/so/playlist.m3u8"
-    "?station_id={station}&l=15&lsid={lsid}&type=b"
-)
+STREAM_URL = "https://radiko.jp/v3/station/stream/pc_html5/{station}.xml"
 BASE_HEADERS = {
     "X-Radiko-App": "pc_html5",
     "X-Radiko-App-Version": "0.0.1",
@@ -94,6 +93,7 @@ class RadikoProvider(MusicProvider):
         """Initialize the provider state."""
         super().__init__(*args, **kwargs)  # type: ignore[arg-type]
         self._throttler = Throttler(rate_limit=1, period=2)
+        self._stream_throttler = Throttler(rate_limit=10, period=2)
         self._auth_lock = asyncio.Lock()
         self._token: str | None = None
         self._area: str | None = None
@@ -104,9 +104,7 @@ class RadikoProvider(MusicProvider):
         """Return True: the stations are a streaming catalogue, not a library."""
         return True
 
-    async def browse(
-        self, path: str
-    ) -> Sequence[MediaItemType | ItemMapping | BrowseFolder]:
+    async def browse(self, path: str) -> Sequence[MediaItemType | ItemMapping | BrowseFolder]:
         """
         Return the stations available in the local area.
 
@@ -203,10 +201,14 @@ class RadikoProvider(MusicProvider):
             fresh = [url for url in segment_urls if url not in seen]
             if not seen and len(fresh) > 2:
                 # start near the live edge instead of replaying the whole window
+                seen.extend(fresh[:-2])
                 fresh = fresh[-2:]
             for url in fresh:
                 seen.append(url)
-                yield await self._fetch(url, token)
+                try:
+                    yield await self._fetch(url, token)
+                except ProviderUnavailableError:
+                    self.logger.debug("Skipping a segment that failed to load")
             seen = seen[-50:]
             await asyncio.sleep(SEGMENT_POLL_INTERVAL)
 
@@ -244,13 +246,11 @@ class RadikoProvider(MusicProvider):
         """Return the stations of the local area, keyed by station id."""
         _, area = await self._authorize()
         if area == "OUT":
-            raise ProviderUnavailableError(
-                "radiko does not offer live stations for this location"
-            )
+            raise ProviderUnavailableError("radiko does not offer live stations for this location")
         body = await self._fetch_text(STATION_LIST_URL.format(area=area))
         return _parse_station_list(body)
 
-    async def _authorize(self, force: bool = False) -> tuple[str, str]:
+    async def _authorize(self, *, force: bool = False) -> tuple[str, str]:
         """Return a radiko auth token and the area radiko assigns to this server."""
         async with self._auth_lock:
             if (
@@ -262,7 +262,7 @@ class RadikoProvider(MusicProvider):
                 return self._token, self._area
             async with self._throttler:
                 async with self.mass.http_session.get(
-                    AUTH1_URL, headers=BASE_HEADERS
+                    AUTH1_URL, headers=BASE_HEADERS, timeout=aiohttp.ClientTimeout(total=15)
                 ) as response:
                     if response.status != 200:
                         raise ProviderUnavailableError(
@@ -277,7 +277,9 @@ class RadikoProvider(MusicProvider):
                     "X-Radiko-AuthToken": token,
                     "X-Radiko-PartialKey": partial_key,
                 }
-                async with self.mass.http_session.get(AUTH2_URL, headers=headers) as response:
+                async with self.mass.http_session.get(
+                    AUTH2_URL, headers=headers, timeout=aiohttp.ClientTimeout(total=15)
+                ) as response:
                     if response.status != 200:
                         raise ProviderUnavailableError(
                             f"radiko authorization failed ({response.status})"
@@ -290,47 +292,65 @@ class RadikoProvider(MusicProvider):
 
     async def _media_playlist_url(self, station: str, token: str, area: str) -> str:
         """Return the media playlist address of a station's live stream."""
-        master_url = PLAYLIST_URL.format(station=station, lsid=secrets.token_hex(16))
+        create_url = await self._playlist_create_url(station)
+        master_url = f"{create_url}?station_id={station}&l=15&lsid={secrets.token_hex(16)}&type=b"
         body = await self._fetch_text(
             master_url,
             {"X-Radiko-AuthToken": token, "X-Radiko-AreaId": area},
+            stream=True,
         )
-        for line in body.splitlines():
-            line = line.strip()
+        for raw_line in body.splitlines():
+            line = raw_line.strip()
             if line and not line.startswith("#"):
                 return line
         raise ProviderUnavailableError(f"No live stream for station {station}")
 
+    @use_cache(3600 * 24, allow_expired_cache=True)
+    async def _playlist_create_url(self, station: str) -> str:
+        """Return the in-area live playlist address radiko lists for a station."""
+        body = await self._fetch_text(STREAM_URL.format(station=station))
+        return _parse_playlist_create_url(body)
+
     async def _segment_urls(self, playlist_url: str, token: str) -> list[str]:
         """Return the segment addresses currently in a media playlist."""
-        body = await self._fetch_text(playlist_url, {"X-Radiko-AuthToken": token})
+        body = await self._fetch_text(playlist_url, {"X-Radiko-AuthToken": token}, stream=True)
         return [
-            line.strip()
-            for line in body.splitlines()
-            if line.strip() and not line.startswith("#")
+            line.strip() for line in body.splitlines() if line.strip() and not line.startswith("#")
         ]
 
-    async def _fetch_text(self, url: str, headers: dict[str, str] | None = None) -> str:
+    async def _fetch_text(
+        self, url: str, headers: dict[str, str] | None = None, *, stream: bool = False
+    ) -> str:
         """Fetch a text document from radiko."""
-        async with self.mass.http_session.get(
-            url, headers={**BASE_HEADERS, **(headers or {})}
-        ) as response:
-            if response.status != 200:
-                raise ProviderUnavailableError(
-                    f"radiko request failed ({response.status})"
-                )
-            return await response.text()
+        async with self._stream_throttler if stream else self._throttler:
+            try:
+                async with self.mass.http_session.get(
+                    url,
+                    headers={**BASE_HEADERS, **(headers or {})},
+                    timeout=aiohttp.ClientTimeout(total=15),
+                ) as response:
+                    if response.status != 200:
+                        raise ProviderUnavailableError(f"radiko request failed ({response.status})")
+                    return await response.text()
+            except (aiohttp.ClientError, TimeoutError) as err:
+                raise ProviderUnavailableError(f"radiko request failed: {err}") from err
 
     async def _fetch(self, url: str, token: str) -> bytes:
         """Fetch one audio segment from radiko."""
-        async with self.mass.http_session.get(
-            url, headers={**BASE_HEADERS, "X-Radiko-AuthToken": token}
-        ) as response:
-            if response.status != 200:
-                raise ProviderUnavailableError(
-                    f"radiko segment request failed ({response.status})"
-                )
-            return await response.read()
+        async with self._stream_throttler:
+            try:
+                async with self.mass.http_session.get(
+                    url,
+                    headers={**BASE_HEADERS, "X-Radiko-AuthToken": token},
+                    timeout=aiohttp.ClientTimeout(total=15),
+                ) as response:
+                    if response.status != 200:
+                        raise ProviderUnavailableError(
+                            f"radiko segment request failed ({response.status})"
+                        )
+                    return await response.read()
+            except (aiohttp.ClientError, TimeoutError) as err:
+                raise ProviderUnavailableError(f"radiko segment request failed: {err}") from err
 
     def _parse_station(self, info: dict[str, str]) -> Radio:
         """Convert station info into a Radio object."""
@@ -368,7 +388,10 @@ def _parse_station_list(body: str) -> dict[str, dict[str, str]]:
     :param body: The station list document for one area.
     """
     stations: dict[str, dict[str, str]] = {}
-    root = ET.fromstring(body)  # noqa: S314 - radiko's own station list
+    try:
+        root = ET.fromstring(body)  # noqa: S314 - radiko's own station list
+    except ET.ParseError as err:
+        raise ProviderUnavailableError("Could not parse radiko station list") from err
     for station in root.iter("station"):
         station_id = station.findtext("id")
         name = station.findtext("name")
@@ -395,7 +418,10 @@ def _parse_now_programs(body: str) -> dict[str, dict[str, str]]:
     :param body: The now-program document for one area.
     """
     programs: dict[str, dict[str, str]] = {}
-    root = ET.fromstring(body)  # noqa: S314 - radiko's own program list
+    try:
+        root = ET.fromstring(body)  # noqa: S314 - radiko's own program list
+    except ET.ParseError as err:
+        raise ProviderUnavailableError("Could not parse radiko program list") from err
     for station in root.iter("station"):
         station_id = station.get("id")
         if not station_id:
@@ -411,11 +437,31 @@ def _parse_now_programs(body: str) -> dict[str, dict[str, str]]:
             "title": title,
             "pfm": program.findtext("pfm") or "",
             "img": program.findtext("img") or "",
-            "desc": _strip_html(program.findtext("desc") or ""),
+            "desc": _strip_html(program.findtext("desc") or program.findtext("info") or ""),
         }
     return programs
 
 
 def _strip_html(text: str) -> str:
     """Return text with HTML tags removed."""
-    return re.sub(r"<[^>]+>", " ", text).strip()
+    return html.unescape(re.sub(r"<[^>]+>", " ", text)).strip()
+
+
+def _parse_playlist_create_url(body: str) -> str:
+    """
+    Return the in-area, live playlist address from a station stream document.
+
+    :param body: The station stream XML document.
+    """
+    try:
+        root = ET.fromstring(body)  # noqa: S314 - radiko's own stream list
+    except ET.ParseError as err:
+        raise ProviderUnavailableError("Could not parse radiko stream list") from err
+    for url in root.iter("url"):
+        if (
+            url.get("areafree") == "0"
+            and url.get("timefree") == "0"
+            and (create_url := url.findtext("playlist_create_url"))
+        ):
+            return create_url.strip()
+    raise ProviderUnavailableError("No in-area live stream listed for this station")
