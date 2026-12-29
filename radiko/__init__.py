@@ -227,9 +227,11 @@ class RadikoProvider(MusicProvider):
         except ProviderUnavailableError:
             return
         if program := programs.get(streamdetails.item_id):
+            station = program.get("station") or ""
             streamdetails.stream_metadata = StreamMetadata(
-                title=program["title"],
+                title=f"{station} | {program['title']}" if station else program["title"],
                 artist=program.get("pfm") or None,
+                album=station or None,
                 image_url=program.get("img") or None,
                 description=program.get("desc") or None,
             )
@@ -437,6 +439,7 @@ def _parse_now_programs(body: str) -> dict[str, dict[str, str]]:
         if not title:
             continue
         programs[station_id] = {
+            "station": station.findtext("name") or "",
             "title": title,
             "pfm": program.findtext("pfm") or "",
             "img": program.findtext("img") or "",
