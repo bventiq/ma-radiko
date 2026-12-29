@@ -3,7 +3,11 @@
 from music_assistant_models.enums import ProviderTier
 
 from music_assistant.mass import MusicAssistant
-from radiko import _parse_now_programs, _parse_station_list
+from radiko import (
+    _parse_now_programs,
+    _parse_playlist_create_url,
+    _parse_station_list,
+)
 from tests import DOMAIN
 
 STATION_LIST = """<?xml version="1.0" encoding="UTF-8" ?>
@@ -52,3 +56,20 @@ def test_parse_now_programs() -> None:
     assert programs["FMJ"]["title"] == "MIDDAY LOUNGE"
     assert programs["FMJ"]["pfm"] == "市川紗椰"
     assert "<br" not in programs["FMJ"]["desc"]
+
+
+STREAM_URLS = """<?xml version="1.0" encoding="UTF-8" ?>
+<urls>
+  <url areafree="1" timefree="0">
+    <playlist_create_url>https://si-c.example/so/playlist.m3u8</playlist_create_url>
+  </url>
+  <url areafree="0" timefree="0">
+    <playlist_create_url>https://si-f.example/so/playlist.m3u8</playlist_create_url>
+  </url>
+</urls>
+"""
+
+
+def test_parse_playlist_create_url() -> None:
+    """The in-area live playlist address is picked, not the area-free one."""
+    assert _parse_playlist_create_url(STREAM_URLS) == "https://si-f.example/so/playlist.m3u8"
