@@ -66,6 +66,11 @@ class FakeRadiko:
         """Answer a request."""
         if self._failing and url.endswith(self._failing):
             return FakeResponse(error=self._error)
+        if url == radiko.PLAYER_JS_URL:
+            return FakeResponse(
+                "new RadikoJSPlayer(a, 'pc_html5', "
+                "'0123456789abcdef0123456789abcdef01234567', {})"
+            )
         if url == radiko.AUTH2_URL:
             return FakeResponse("JP13,TOKYO,TOKYO JAPAN")
         if "/create?" in url:
