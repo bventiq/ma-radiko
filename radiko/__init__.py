@@ -61,9 +61,9 @@ SUPPORTED_FEATURES = {
     ProviderFeature.SEARCH,
 }
 
-# the public key embedded in radiko's web player, used to derive the partial
-# key radiko asks for during authorization
-AUTH_KEY = b"bcd151073c03b352e1ef2fd66c32209da9ca0afa"
+# radiko's web player script; the authorization key is read from it at
+# runtime instead of being shipped with this provider
+PLAYER_JS_URL = "https://radiko.jp/apps/js/playerCommon.js"
 AUTH1_URL = "https://radiko.jp/v2/api/auth1"
 AUTH2_URL = "https://radiko.jp/v2/api/auth2"
 STATION_LIST_URL = "https://radiko.jp/v3/station/list/{area}.xml"
@@ -252,6 +252,12 @@ class RadikoProvider(MusicProvider):
         body = await self._fetch_text(STATION_LIST_URL.format(area=area))
         return _parse_station_list(body)
 
+    @use_cache(3600 * 24, allow_expired_cache=True)
+    async def _auth_key(self) -> bytes:
+        """Return the authorization key from radiko's web player script."""
+        body = await self._fetch_text(PLAYER_JS_URL)
+        return _parse_auth_key(body)
+
     async def _authorize(self, *, force: bool = False) -> tuple[str, str]:
         """Return a radiko auth token and the area radiko assigns to this server."""
         async with self._auth_lock:
@@ -262,6 +268,7 @@ class RadikoProvider(MusicProvider):
                 and time.monotonic() - self._token_time < TOKEN_TTL
             ):
                 return self._token, self._area
+            auth_key = await self._auth_key()
             try:
                 async with self._throttler:
                     async with self.mass.http_session.get(
@@ -274,7 +281,7 @@ class RadikoProvider(MusicProvider):
                         token = response.headers.get("x-radiko-authtoken", "")
                         offset = int(response.headers.get("x-radiko-keyoffset", "0"))
                         length = int(response.headers.get("x-radiko-keylength", "0"))
-                    partial_key = base64.b64encode(AUTH_KEY[offset : offset + length]).decode()
+                    partial_key = base64.b64encode(auth_key[offset : offset + length]).decode()
                     headers = {
                         **BASE_HEADERS,
                         "X-Radiko-AuthToken": token,
@@ -384,6 +391,18 @@ class RadikoProvider(MusicProvider):
                 )
             )
         return radio
+
+
+def _parse_auth_key(body: str) -> bytes:
+    """
+    Extract the authorization key from radiko's web player script.
+
+    :param body: The playerCommon.js document.
+    """
+    match = re.search(r"RadikoJSPlayer\([^)]*'pc_html5',\s*'([0-9a-f]{40})'", body)
+    if not match:
+        raise ProviderUnavailableError("Could not find radiko authorization key")
+    return match.group(1).encode()
 
 
 def _parse_station_list(body: str) -> dict[str, dict[str, str]]:
