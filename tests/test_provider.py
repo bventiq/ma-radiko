@@ -47,7 +47,7 @@ async def test_provider_loads(mass: MusicAssistant) -> None:
 def test_parse_auth_key() -> None:
     """The authorization key is read from the web player script."""
     script = "player = new RadikoJSPlayer($audio[0], 'pc_html5', '0123456789abcdef0123456789abcdef01234567', {});"
-    assert _parse_auth_key(script) == b"0123456789abcdef0123456789abcdef01234567"
+    assert _parse_auth_key(script) == "0123456789abcdef0123456789abcdef01234567"
 
 
 def test_parse_station_list() -> None:

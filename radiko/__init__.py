@@ -252,8 +252,7 @@ class RadikoProvider(MusicProvider):
         body = await self._fetch_text(STATION_LIST_URL.format(area=area))
         return _parse_station_list(body)
 
-    @use_cache(3600 * 24, allow_expired_cache=True)
-    async def _auth_key(self) -> bytes:
+    async def _auth_key(self) -> str:
         """Return the authorization key from radiko's web player script."""
         body = await self._fetch_text(PLAYER_JS_URL)
         return _parse_auth_key(body)
@@ -268,7 +267,7 @@ class RadikoProvider(MusicProvider):
                 and time.monotonic() - self._token_time < TOKEN_TTL
             ):
                 return self._token, self._area
-            auth_key = await self._auth_key()
+            auth_key = (await self._auth_key()).encode("ascii")
             try:
                 async with self._throttler:
                     async with self.mass.http_session.get(
@@ -393,7 +392,7 @@ class RadikoProvider(MusicProvider):
         return radio
 
 
-def _parse_auth_key(body: str) -> bytes:
+def _parse_auth_key(body: str) -> str:
     """
     Extract the authorization key from radiko's web player script.
 
@@ -402,7 +401,7 @@ def _parse_auth_key(body: str) -> bytes:
     match = re.search(r"RadikoJSPlayer\([^)]*'pc_html5',\s*'([0-9a-f]{40})'", body)
     if not match:
         raise ProviderUnavailableError("Could not find radiko authorization key")
-    return match.group(1).encode()
+    return match.group(1)
 
 
 def _parse_station_list(body: str) -> dict[str, dict[str, str]]:

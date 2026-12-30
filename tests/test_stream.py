@@ -61,12 +61,14 @@ class FakeRadiko:
         self._failing = failing
         self._error = error
         self._polls = 0
+        self.player_requests = 0
 
     def get(self, url: str, **_: object) -> FakeResponse:
         """Answer a request."""
         if self._failing and url.endswith(self._failing):
             return FakeResponse(error=self._error)
         if url == radiko.PLAYER_JS_URL:
+            self.player_requests += 1
             return FakeResponse(
                 "new RadikoJSPlayer(a, 'pc_html5', "
                 "'0123456789abcdef0123456789abcdef01234567', {})"
@@ -119,6 +121,19 @@ async def test_segments_play_in_order(
     """The segments skipped at the start are not played later."""
     played = await _play(make_provider(FakeRadiko()), 4)
     assert played == ["s2", "s3", "s4", "s5"]
+
+
+async def test_authorization_key_is_refetched(
+    make_provider: Callable[[FakeRadiko], RadikoProvider],
+) -> None:
+    """Each fresh authorization reads the current web player key."""
+    service = FakeRadiko()
+    provider = make_provider(service)
+
+    await provider._authorize()  # noqa: SLF001
+    await provider._authorize(force=True)  # noqa: SLF001
+
+    assert service.player_requests == 2
 
 
 @pytest.mark.parametrize("error", NETWORK_ERRORS)

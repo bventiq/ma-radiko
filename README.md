@@ -11,6 +11,8 @@ account is needed.
 - Browse and search the stations of your area, with station logos.
 - Playback shows the current program name, personality and program image,
   updated every minute.
+- The authorization key is fetched from radiko's web player at runtime; it is
+  not bundled with this provider.
 - Area-free (エリアフリー) and time-free (タイムフリー) playback are not
   included; this is live, in-area listening only, like the free radiko web
   player.
